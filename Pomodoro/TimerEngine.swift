@@ -82,6 +82,12 @@ final class TimerEngine: ObservableObject {
     /// from it is always a real break — never a short "resume" blip — no matter
     /// how briefly the user was gone.
     private var awayFromOvertime = false
+    /// True while the current `.onBreak` countdown was started by `takeABreak`
+    /// (the overtime popup's button) rather than by stepping away. A manual
+    /// break runs on a fixed timer regardless of presence — `userReturned` is a
+    /// no-op for it, and when it elapses the engine drops to `.idle` and waits
+    /// for the user to show up, rather than auto-resuming focus.
+    private var isManualBreak = false
 
     // MARK: Manual pause (via the UI's play/pause control)
     private var manualPauseStart: Date?
@@ -122,6 +128,7 @@ final class TimerEngine: ObservableObject {
         userPresentDuringBreak = false
         breakRecorded = false
         awayFromOvertime = false
+        isManualBreak = false
         manualPauseStart = nil
         pausedWasOvertime = false
         state = .focus
@@ -162,16 +169,8 @@ final class TimerEngine: ObservableObject {
     /// control). The user presses Start to begin a fresh focus session.
     func reset(now: Date = Date()) {
         guard state == .paused else { return }
-        sessionStart = nil
-        focusEndDate = nil
-        overtimeCount = 0
-        nextOvertimeReminder = nil
-        manualPauseStart = nil
-        pausedWasOvertime = false
         frozenDisplayText = ""
-        state = .idle
-        isOvertime = false
-        updateDisplay(now: now)
+        clearAllAndGoIdle(now: now)
     }
 
     /// The 1 Hz heartbeat. Recomputes state/display from wall-clock time.
@@ -207,21 +206,17 @@ final class TimerEngine: ObservableObject {
     }
 
     /// User explicitly asked for a break (the overtime popup's "Take a Break"
-    /// button) — unlike `userWentIdle`, they're sitting right at the machine
-    /// when this is called. Reuses the same `.onBreak` countdown, but:
-    /// - `userPresentDuringBreak` starts `true`, so if they never actually step
-    ///   away, `handleBreakTick` still auto-starts a fresh focus session once
-    ///   the countdown ends (`userWentIdle`'s break only auto-starts that way
-    ///   after `userReturned` has confirmed the user came back).
-    /// - `awayFromOvertime` is forced `true` so a real step-away, however
-    ///   brief, is never merged back into the old session as a "resume" — an
-    ///   explicit break request should always end the focus session.
+    /// button) — unlike `userWentIdle`, the focus session is known to be over
+    /// right now, so it's recorded immediately rather than on return. The
+    /// break then runs on a fixed timer regardless of presence: `userReturned`
+    /// ignores it (see `isManualBreak`), and once it elapses the engine drops
+    /// to `.idle` and waits for the user to show any sign of activity.
     func takeABreak(now: Date = Date()) {
         guard state == .focus || state == .overtime else { return }
-        awayFromOvertime = true
+        recordFocusSession(endedAt: now)
+        isManualBreak = true
         awayStart = now
         breakEndDate = now.addingTimeInterval(settings.breakDuration)
-        userPresentDuringBreak = true
         breakRecorded = false
         state = .onBreak
         isOvertime = false
@@ -229,11 +224,13 @@ final class TimerEngine: ObservableObject {
         updateDisplay(now: now)
     }
 
-    /// User returned: input resumed, or the screen unlocked. Decides resume vs.
-    /// real break based on how long they were away — except a step-away from
-    /// `.overtime`, which is always a real break (see `awayFromOvertime`).
+    /// User returned: input resumed, or the screen unlocked. Meaningless for a
+    /// manual break (`isManualBreak`), which runs on a fixed timer regardless
+    /// of presence. Otherwise decides resume vs. real break based on how long
+    /// they were away — except a step-away from `.overtime`, which is always a
+    /// real break (see `awayFromOvertime`).
     func userReturned(now: Date = Date()) {
-        guard state == .onBreak,
+        guard state == .onBreak, !isManualBreak,
               let awayStart,
               let breakEndDate,
               let focusEndDate else { return }
@@ -291,13 +288,39 @@ final class TimerEngine: ObservableObject {
 
     private func handleBreakTick(now: Date) {
         guard let breakEndDate, now >= breakEndDate else { return }
-        if userPresentDuringBreak {
+        if isManualBreak {
+            // Manual break countdown finished → drop to idle and wait for the
+            // user to show up; the app auto-starts focus on their next activity.
+            recordBreakSession()
+            clearAllAndGoIdle(now: now)
+        } else if userPresentDuringBreak {
             // Real break finished with the user present → auto-start fresh focus.
             recordBreakSession()
             startFocus(now: now, autoStarted: true)
         }
         // Otherwise the user is still away; do nothing now. `userReturned` will
         // auto-start focus (and record the break) once they come back.
+    }
+
+    /// Clears every piece of session/break/pause state and returns to `.idle`.
+    /// Shared by `reset()` (discarding a manual pause) and a manual break
+    /// running out (see `handleBreakTick`).
+    private func clearAllAndGoIdle(now: Date) {
+        sessionStart = nil
+        focusEndDate = nil
+        overtimeCount = 0
+        nextOvertimeReminder = nil
+        awayStart = nil
+        breakEndDate = nil
+        userPresentDuringBreak = false
+        breakRecorded = false
+        awayFromOvertime = false
+        isManualBreak = false
+        manualPauseStart = nil
+        pausedWasOvertime = false
+        state = .idle
+        isOvertime = false
+        updateDisplay(now: now)
     }
 
     // MARK: - History

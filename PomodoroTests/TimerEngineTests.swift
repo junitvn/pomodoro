@@ -189,51 +189,55 @@ final class TimerEngineTests: XCTestCase {
 
     // MARK: Take a Break (manual, from the overtime popup)
 
-    /// If the user clicks "Take a Break" but never actually steps away, the
-    /// break must still auto-start a fresh focus session once it ends —
-    /// unlike `userWentIdle`, whose break only auto-starts after `userReturned`
-    /// has confirmed the user came back.
-    func testTakeABreakAutoStartsFocusEvenWithoutSteppingAway() {
+    /// The regression this guards against: previously "Take a Break" called
+    /// `pause()`, which left the engine stuck in `.paused` — no idle/active
+    /// event can ever pull it out of `.paused`, so becoming active again did
+    /// nothing. `takeABreak` instead runs a fixed countdown and, once it
+    /// elapses, drops to `.idle` — where the app's activity-pulse/unlock
+    /// wiring auto-starts a fresh focus session.
+    func testTakeABreakEndsInIdleAfterCountdown() {
+        engine.startFocus(now: at(0))
+        engine.tick(now: at(60)) // overtime
+        engine.takeABreak(now: at(65)) // break ends at 65 + 30 = 95
+        XCTAssertEqual(engine.state, .onBreak)
+
+        engine.tick(now: at(95)) // countdown ends
+        XCTAssertEqual(engine.state, .idle)
+        XCTAssertEqual(engine.displayText, "🍅")
+        XCTAssertEqual(recordedSessions().filter { $0.type == .break }.count, 1)
+
+        // A fresh focus session (e.g. triggered by the app on the user's next
+        // activity) starts clean, unaffected by the discarded break state.
+        engine.startFocus(now: at(100))
+        XCTAssertEqual(engine.state, .focus)
+        XCTAssertEqual(engine.displayText, "01:00")
+    }
+
+    /// The focus session is known to be over the moment "Take a Break" is
+    /// pressed, so it's recorded immediately rather than waiting for a return
+    /// that (for a manual break) never drives the state machine.
+    func testTakeABreakRecordsFocusSessionImmediately() {
         engine.startFocus(now: at(0))
         engine.tick(now: at(60)) // overtime
         engine.takeABreak(now: at(65))
-        XCTAssertEqual(engine.state, .onBreak)
-
-        engine.tick(now: at(65 + 30)) // break countdown ends, user never left
-        XCTAssertEqual(engine.state, .focus) // auto-started
-        XCTAssertEqual(engine.displayText, "01:00")
-        XCTAssertTrue(effects.contains(.focusAutoStarted))
+        XCTAssertEqual(recordedSessions().filter { $0.type == .focus }.count, 1)
     }
 
-    /// The regression this guards against: previously "Take a Break" called
-    /// `pause()`, which left the engine stuck in `.paused` — no idle/active
-    /// event can ever pull it out of `.paused`, so becoming active again after
-    /// stepping away did nothing. `takeABreak` uses `.onBreak` instead, so the
-    /// normal idle/active flow drives it home via `userReturned`.
-    func testTakeABreakThenSteppingAwayAndReturningAutoStartsFocus() {
+    /// A manual break runs on a fixed timer regardless of presence — stepping
+    /// away and back mid-countdown must not resume focus early or double-record
+    /// the ended focus session.
+    func testTakeABreakIgnoresPresenceDuringCountdown() {
         engine.startFocus(now: at(0))
         engine.tick(now: at(60))       // overtime
-        engine.takeABreak(now: at(65)) // break ends at 65 + 30 = 95
+        engine.takeABreak(now: at(65)) // break ends at 95
 
-        engine.userReturned(now: at(80)) // back well before break ends
+        engine.userWentIdle(now: at(70))  // no-op: not focusing/overtiming
+        engine.userReturned(now: at(80))  // no-op: manual break ignores presence
         XCTAssertEqual(engine.state, .onBreak)
         XCTAssertEqual(recordedSessions().filter { $0.type == .focus }.count, 1)
 
-        engine.tick(now: at(95)) // break countdown ends with user present
-        XCTAssertEqual(engine.state, .focus)
-        XCTAssertTrue(effects.contains(.focusAutoStarted))
-    }
-
-    /// A "Take a Break" step-away is always a real break, however brief —
-    /// never merged back in as a short-blip resume.
-    func testTakeABreakShortAwayIsStillARealBreak() {
-        engine.startFocus(now: at(0))
-        engine.tick(now: at(20)) // still focusing, 40s remaining
-        engine.takeABreak(now: at(20)) // break ends at 20 + 30 = 50
-
-        engine.userReturned(now: at(25)) // away only 5s (< reset 20s)
-        XCTAssertEqual(engine.state, .onBreak) // not resumed into focus
-        XCTAssertEqual(recordedSessions().filter { $0.type == .focus }.count, 1)
+        engine.tick(now: at(95))
+        XCTAssertEqual(engine.state, .idle)
     }
 
     func testTakeABreakIgnoredWhenNotFocusingOrOvertime() {

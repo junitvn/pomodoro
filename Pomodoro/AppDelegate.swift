@@ -49,18 +49,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Route presence changes into the state machine. Both idle-return and
         // screen-unlock funnel through `userReturned`, which auto-starts focus
-        // (and notifies, via `.focusAutoStarted`) once the break has run its course.
+        // (and notifies, via `.focusAutoStarted`) once an automatic break has
+        // run its course. Either one can also land on an `.idle` engine (e.g.
+        // right after a manual "Take a Break" countdown finished), so both also
+        // try the idle auto-start below.
         monitor.onIdle = { [weak self] date in self?.engine.userWentIdle(now: date) }
-        monitor.onActive = { [weak self] date in self?.engine.userReturned(now: date) }
+        monitor.onActive = { [weak self] date in
+            guard let self else { return }
+            self.engine.userReturned(now: date)
+            self.tryAutoStartFromIdle(date)
+        }
 
         // No session running, but the user just started typing/clicking → auto-start
         // a focus session (the effect handler above notifies).
-        monitor.onActivityPulse = { [weak self] date in
-            guard let self, self.engine.state == .idle,
-                  let idleSince = self.idleSince,
-                  date.timeIntervalSince(idleSince) >= self.autoStartGrace else { return }
-            self.engine.startFocus(now: date, autoStarted: true)
-        }
+        monitor.onActivityPulse = { [weak self] date in self?.tryAutoStartFromIdle(date) }
 
         // Close the overtime popup the moment we leave overtime for any reason
         // (stepping away, a manual pause from the menu, etc), and track how long
@@ -77,5 +79,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusController = StatusItemController(engine: engine, settings: settings, store: store)
         monitor.start()
         engine.activate() // begin the 1 Hz ticker; stays idle until the user presses Start
+    }
+
+    /// Auto-starts a focus session on any sign of activity — typing/clicking,
+    /// or unlocking the screen — while no session is running, past a brief
+    /// grace period since entering `.idle` (so the very click/keypress that
+    /// caused it, e.g. pressing Reset, doesn't itself immediately restart focus).
+    private func tryAutoStartFromIdle(_ date: Date) {
+        guard engine.state == .idle,
+              let idleSince,
+              date.timeIntervalSince(idleSince) >= autoStartGrace else { return }
+        engine.startFocus(now: date, autoStarted: true)
     }
 }
