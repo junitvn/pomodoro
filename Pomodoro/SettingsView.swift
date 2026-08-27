@@ -110,6 +110,7 @@ struct SettingsView: View {
             settingsRow("Idle before break", value: $settings.idleThreshold, range: 5...1800)
             settingsRow("Away resets focus after", value: $settings.resetThreshold, range: 5...3600)
             settingsRow("Overtime reminder every", value: $settings.overtimeReminderInterval, range: 10...3600)
+            Toggle("Launch at login", isOn: $settings.launchAtLogin)
         }
     }
 

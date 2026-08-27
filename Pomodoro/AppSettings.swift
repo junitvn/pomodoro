@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import ServiceManagement
 
 /// User-configurable settings, persisted in `UserDefaults`.
 ///
@@ -25,6 +26,26 @@ final class AppSettings: ObservableObject, TimerSettings {
     @Published var resetThreshold: TimeInterval { didSet { defaults.set(resetThreshold, forKey: Key.reset) } }
     @Published var overtimeReminderInterval: TimeInterval { didSet { defaults.set(overtimeReminderInterval, forKey: Key.overtime) } }
 
+    /// Whether the app registers itself as a macOS login item. `SMAppService`
+    /// (not `UserDefaults`) is the source of truth here, since the system
+    /// owns this registration; this property just mirrors and toggles it.
+    @Published var launchAtLogin: Bool {
+        didSet {
+            guard launchAtLogin != oldValue else { return }
+            do {
+                if launchAtLogin {
+                    if SMAppService.mainApp.status != .enabled {
+                        try SMAppService.mainApp.register()
+                    }
+                } else if SMAppService.mainApp.status != .notRegistered {
+                    try SMAppService.mainApp.unregister()
+                }
+            } catch {
+                launchAtLogin = SMAppService.mainApp.status == .enabled
+            }
+        }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         focusDuration = defaults.value(forKey: Key.focus) as? TimeInterval ?? 25 * 60
@@ -32,5 +53,6 @@ final class AppSettings: ObservableObject, TimerSettings {
         idleThreshold = defaults.value(forKey: Key.idle) as? TimeInterval ?? 2 * 60
         resetThreshold = defaults.value(forKey: Key.reset) as? TimeInterval ?? 5 * 60
         overtimeReminderInterval = defaults.value(forKey: Key.overtime) as? TimeInterval ?? 3 * 60
+        launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 }
